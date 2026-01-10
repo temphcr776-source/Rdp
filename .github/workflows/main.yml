@@ -1,84 +1,54 @@
-name: RDP-Unlimited
+name: RDP
 
 on:
   workflow_dispatch:
 
 jobs:
-  secure-rdp:
-    runs-on: self-hosted
-    # timeout-minutes intentionally removed for unlimited runtime
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
 
     steps:
-      - name: Configure RDP (Persistent)
+      - name: Enable RDP
         shell: powershell
         run: |
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
-            -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty `
+            -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+            -Name fDenyTSConnections -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-            -Name "UserAuthentication" -Value 0 -Force
-
-          netsh advfirewall firewall delete rule name="RDP-Allow" 2>$null
-          netsh advfirewall firewall add rule name="RDP-Allow" `
-            dir=in action=allow protocol=TCP localport=3389
-
-          Restart-Service TermService -Force
-
-      - name: Disable Sleep, Hibernate, Auto Restart
+      - name: Create User
         shell: powershell
         run: |
-          powercfg /change standby-timeout-ac 0
-          powercfg /change hibernate-timeout-ac 0
-          powercfg /change monitor-timeout-ac 0
+          $pass = "RDP@123456"
+          net user rdp $pass /add
+          net localgroup administrators rdp /add
+          net localgroup "Remote Desktop Users" rdp /add
+          echo "USER=rdp" >> $env:GITHUB_ENV
+          echo "PASS=$pass" >> $env:GITHUB_ENV
 
-          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" `
-            /v NoAutoRebootWithLoggedOnUsers /t REG_DWORD /d 1 /f
-
-      - name: Create RDP Admin User
+      - name: Install Tailscale
         shell: powershell
         run: |
-          $password = "RDP@$(Get-Random -Minimum 100000 -Maximum 999999)"
-          $secure = ConvertTo-SecureString $password -AsPlainText -Force
-
-          if (-not (Get-LocalUser -Name RDP -ErrorAction SilentlyContinue)) {
-            New-LocalUser -Name RDP -Password $secure -AccountNeverExpires
-            Add-LocalGroupMember Administrators RDP
-            Add-LocalGroupMember "Remote Desktop Users" RDP
-          }
-
-          echo "RDP_USER=RDP" >> $env:GITHUB_ENV
-          echo "RDP_PASS=$password" >> $env:GITHUB_ENV
-
-      - name: Install Tailscale (If Not Installed)
-        shell: powershell
-        run: |
-          if (-not (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe")) {
-            Invoke-WebRequest https://pkgs.tailscale.com/stable/tailscale-setup-amd64.msi `
-              -OutFile tailscale.msi
-            Start-Process msiexec.exe -ArgumentList "/i tailscale.msi /quiet" -Wait
-          }
+          Invoke-WebRequest `
+            https://pkgs.tailscale.com/stable/tailscale-setup-amd64.msi `
+            -OutFile ts.msi
+          Start-Process msiexec.exe -Wait -ArgumentList "/i ts.msi /quiet"
 
       - name: Start Tailscale
         shell: powershell
         run: |
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up `
-            --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} `
-            --hostname=rdp-unlimited
+          & "C:\Program Files\Tailscale\tailscale.exe" up `
+            --authkey=${{ secrets.TAILSCALE_AUTH_KEY }}
+          $ip = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          echo "IP=$ip" >> $env:GITHUB_ENV
 
-          $ip = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
-          echo "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
-
-      - name: Show RDP Details
+      - name: Info
         shell: powershell
         run: |
-          Write-Host "RDP Address : $env:TAILSCALE_IP"
-          Write-Host "Username    : $env:RDP_USER"
-          Write-Host "Password    : $env:RDP_PASS"
+          echo "IP: $env:IP"
+          echo "USER: $env:USER"
+          echo "PASS: $env:PASS"
 
-      - name: Keep Runner Alive (Unlimited)
-        shell: powershell
-        run: |
-          while ($true) {
-            Write-Host "$(Get-Date) - RDP running"
-            Start-Sleep -Seconds 600
-          }
+      - name: Keep Alive
+        run: ping -t 127.0.0.1
